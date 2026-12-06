@@ -1,0 +1,45 @@
+name: Original signing anchor
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  anchor:
+    name: anchor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Policy regressions for the anchor itself
+        run: python3 -m unittest discover -s cloud -p 'test_signing_anchor.py' -v
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Prepare public APK verification tools
+        run: sdkmanager 'build-tools;36.0.0' >/dev/null
+      - name: Prove this identity still signs the last published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 cloud/verify_signing_anchor.py --report "$RUNNER_TEMP/signing-anchor.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: signing-anchor-${{ github.sha }}
+          path: ${{ runner.temp }}/signing-anchor.json
+          if-no-files-found: warn
+          retention-days: 30

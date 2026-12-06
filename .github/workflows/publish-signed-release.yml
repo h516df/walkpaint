@@ -86,6 +86,10 @@ jobs:
           shutil.copyfile(apk,target/f'WalkPaint-v{version}-arm64.apk')
           with open(os.environ['GITHUB_ENV'],'a') as output:output.write(f'RELEASE_INPUT={target}\n')
           PY
+      - name: Anchor this identity to the last published release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 cloud/verify_signing_anchor.py --report "$RUNNER_TEMP/signing-anchor.json"
       - name: Verify original signature and publish complete assets without replacement
         run: python3 scripts/publish_release.py --no-build --prepared-dir "$RELEASE_INPUT" --phone-only --no-legacy-alias --public-release --target "$SOURCE_SHA"
       - name: Preserve public publication receipt
