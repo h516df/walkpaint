@@ -1,11 +1,24 @@
-# 当前接续记录（2026-12-06 · 数据迁移守卫、真机验收门禁、回放拆分）
+# 当前接续记录（2026-12-07 · 撤回真机验收门禁）
+
+- **用户目标/结果**：用户明确「用户始终是我一个，基本上不会在真机上」，发布后自己从 GitHub 下载安装使用。**「装上去能跑」就是验收**。因此上一轮引入的设备验收门禁（PR #134）与产品实际用法不符，本轮整套撤回。**不发版、不动密钥、不碰已合并的迁移守卫与回放拆分**。
+- **撤回内容**：删除 `cloud/device_acceptance.py`、`cloud/check_device_acceptance.py`、`cloud/test_device_acceptance.py`、`docs/DEVICE_ACCEPTANCE.md`；`publish-signed-release.yml` 去掉 `acknowledge_unverified_device` 输入、`Require the real-device acceptance record for this version` 步骤、以及回执里的 `device-acceptance.json`；`cloud-development.yml` 的该步只保留 `test_signing_anchor.py`（**这 18 项保留**：签名锚点是「换钥匙就静默失联」的真风险，与是否真机验收无关）。
+- **为何整套删而不是留作可选**：没人读的字段比没有字段更危险——这正是该门禁当初要解决的问题。留一套不跑的验收工具会重复同一错误，只是从「假记录」变成「假工具」。前提（有真机 + 有验收流程）不存在时，工具没有存在理由。
+- **保留不动**：`docs/acceptance/v*/checks.json` 里的历史 `device_acceptance: "not run"` 字段**不回改**。它是真实的版本历史，曾经没人读、现在也没人读，不需要为它补一层解释。
+- **验证 passed（本地）**：`python -m compileall cloud`；`python -m unittest discover -s cloud -p "test_*.py"` 全部通过（`test_sign_apk` 7 项 + `test_signing_anchor` 18 项）；`git diff --check`；`actionlint 1.7.7` 对 `publish-signed-release.yml` 与 `cloud-development.yml` 无告警。
+- **not run**：真实发布路径（该工作流只能手动 dispatch 触发，本轮不发版）；`apksigner` 端到端（本机有 SDK，但该路径属于签名作业，本轮未触碰）。
+- **边界**：撤回只影响发布前的检查项，`scripts/publish_release.py` 与签名身份校验、锚点校验一行未改。发版仍需 `source_sha` + `build_run_id` 两个必填输入，仍需 `signing-readiness` 那次运行成功。
+- **下一步**：`MainActivity` 剩余体积在 `setContent` 内联块（约 330 行）与揭雾管线（约 200 行，含跨线程交接）；`updateUi`（127 行）是下一个可拆的状态映射点。拆这两块需要能看运行时行为的手段（模拟器截图或日志），不再假设有实体手机验收。
+
+---
+
+# 历史记录（2026-12-06 · 数据迁移守卫、真机验收门禁〔已撤回〕、回放拆分）
 
 - **用户目标/结果**：用户要求把上一轮列出的三件欠账一次做完，并且「做法要符合主流」。本轮三件分别对应 issue #26、v0.69 起就无人读取的 `device_acceptance` 字段、以及 `MainActivity` 过大。**不发版、不合并旧 PR、不动密钥**。
 - **改动一（数据迁移守卫，#26）**：`FootprintDatabase` 的版本号收成 `SCHEMA_VERSION` 常量，`onUpgrade` 从「只认 1..2→3」改为「目标必须是当前版本 + 旧版本必须已知」；新增 `app/src/test/resources/schema/footprints-v3.sql` 作为**已评审的 schema 契约**（Room 导出 schema 的等价做法）；新增 `app/src/test/java/cn/walkpaint/DatabaseMigrationTest.kt` 10 项：全新安装 == 契约、v1→v3 == 契约、v2→v3 == 契约、v1 升级后 trips/points 逐列逐值不变、道路涂色区间不变、`recording_cursor` 只播种到最新真实点（排除 demo 行程与未来时间点）、更高版本库**响亮失败且不清空**、裸升版本失败、未知旧版本失败。历史 DDL 来自 `5bc78b7`(v1) / `1c46f5a`(v2) / `c3bac51`(v3)，已用 `git log -S` 核实 v1 就已有 `demo`/`segment` 两列。
-- **改动二（真机验收门禁）**：新增 `cloud/device_acceptance.py`（纯函数、稳定错误码）、`cloud/check_device_acceptance.py`（CLI，`--apk`/`--source-commit`/`--acknowledge-unverified-device`/`--template`/`--report`）、`cloud/test_device_acceptance.py`（30 项）；`publish-signed-release.yml` 新增 `acknowledge_unverified_device` 输入与发布前门禁步骤（绑定本次字节 + 本次提交 + 30 天新鲜度）；`docs/DEVICE_ACCEPTANCE.md` 写清七项清单与放行条件。`cloud-development.yml` 新增一步跑 anchor 与 device acceptance 单测（此前 anchor 的 18 项单测在 CI 里从未运行过）。
+- **改动二（真机验收门禁，已于 2026-12-07 整套撤回，见顶部记录）**：新增 `cloud/device_acceptance.py`（纯函数、稳定错误码）、`cloud/check_device_acceptance.py`（CLI，`--apk`/`--source-commit`/`--acknowledge-unverified-device`/`--template`/`--report`）、`cloud/test_device_acceptance.py`（30 项）；`publish-signed-release.yml` 新增 `acknowledge_unverified_device` 输入与发布前门禁步骤（绑定本次字节 + 本次提交 + 30 天新鲜度）；`docs/DEVICE_ACCEPTANCE.md` 写清七项清单与放行条件。`cloud-development.yml` 新增一步跑 anchor 与 device acceptance 单测（此前 anchor 的 18 项单测在 CI 里从未运行过）。
 - **改动三（回放拆分）**：回放的时钟与折线从 `MainActivity` 搬到 `Replay.kt` 的 `ReplayController`，用 6 个成员的 `Host` 端口表达它对界面的全部需求；`MainActivity` 只剩 `replay.stop()/active/playing/progress/paths` 五处接线。新增 `ReplayControllerTest.kt` 9 项（Robolectric + 主 Looper 推进时钟）：无线日不启动只提示、第一帧就有两个点、每帧推进、到头停下但不出当天、暂停真的停、到结尾再点从头播、停止清线并只请求一次重绘、空停止不重绘、停止后时钟不再推进。**这是这批代码第一次进入 JVM 测试**：此前 `MainActivity` 在 `app/src/test` 里 0 引用，任何改动只能靠编译和肉眼。
 - **验证 passed（本地）**：`python -m unittest discover -s cloud -p test_device_acceptance.py` 30 项；`test_signing_anchor.py` 18 项；全量 `:app:testDebugUnitTest` 571 项中 569 通过，2 项失败为 Windows 建符号链接缺特权（`PendingUpdateCacheTest` / `ReadyUpdateCacheTest`，`客户端没有所需的特权`），与本次改动无关，Linux CI 上通过；`/app:compileDebugKotlin` 通过。
-- **not run**：真机与户外验收（本轮没有可用实体手机，故 `v0.70` 记录保持 `not run`，门禁按设计会拦住发布）；`publish-signed-release.yml` 的新门禁步骤尚未在真实发布中跑过（它只能由手动 dispatch 触发）；`apksigner` 端到端仍未在本机跑（本机有 SDK 但本轮未用）。
+- **not run**：真机与户外验收（当时没有可用实体手机，故 `v0.70` 记录保持 `not run`；该门禁已于 2026-12-07 撤回，不再拦截发布）；`publish-signed-release.yml` 的新门禁步骤尚未在真实发布中跑过（它只能由手动 dispatch 触发）；`apksigner` 端到端仍未在本机跑（本机有 SDK 但本轮未用）。
 - **边界**：迁移守卫只覆盖**已有**的 v1→v3 链路；#107 的 v3→v4 尚未实现，但版本号一旦提升而没带迁移与契约文件，测试会红。真机门禁只保证「发布的包 == 被验收的包 == 被验收的提交」，不证明验收本身做得对。回放拆分是等价搬移，未改任何播放参数（40ms / 0.8%）。
 - **下一步**：`MainActivity` 真正的体积在 `setContent` 内联块（约 330 行）与揭雾管线（约 200 行，含跨线程交接），两者都需要**真机验证**才适合动，本轮有意未碰；`updateUi`（127 行）是下一个可拆的状态映射点。
 
