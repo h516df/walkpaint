@@ -1,3 +1,15 @@
+# 当前接续记录（2026-12-06 · 签名指纹锚点）
+
+- **用户目标/结果**：用户说明本项目不上架应用市场、只自用并开源到 GitHub，要求先处理「签名不可恢复」这一层（上一轮建议的第 1、2 条）。本轮只增加只读校验与记录校正，**不发版、不合并、不读取或迁移密钥**，正式签名流程与恢复归档格式不变。
+- **本轮发现的缺陷**：`release/signing-identity.json` 与被信任它的代码在同一分支；`sign_apk.py`、发布作业、`RecoveryVerify.java` 三处断言的期望值全部来自该文件，因此「改指纹 + 换新 keystore」可让全部检查继续通过（#24 的形状）。另：`publishedTag` / `publishedApkSha256` 两个字段无任何脚本引用，且停在 v0.68 而实际已发 v0.70。
+- **改动**：新增 `cloud/signing_anchor.py`（结构校验、`apksigner` 证书解析、发布记录比对、附件选择）、`cloud/verify_signing_anchor.py`（下载 latest 正式版 APK 实测证书，与 identity 及 Release tag/摘要比对，输出 JSON 回执）、`cloud/test_signing_anchor.py`（18 项）；新增 `.github/workflows/signing-anchor.yml`（PR/main/dispatch，无 Environment、无 Secrets、仅 `contents: read`）；`publish-signed-release.yml` 发布前加同名校验；`signing-identity.json` 的 `publishedTag`/`publishedApkSha256` 校正到 v0.70 与 `e72e59aa...`（已用 Release 元数据核对）。
+- **验证 passed**：`python -m unittest discover -s cloud -p test_signing_anchor.py` 18 项全过；`verify_signing_anchor.py` 在匿名 API 被限流时输出 `PUBLISHED_RELEASE_UNREADABLE_RATE_LIMIT_SET_GITHUB_TOKEN` 且退出码 1（不崩栈、不冒充不匹配）；`python -m compileall cloud`；`git diff --check`。
+- **not run**：真实 CI（本分支尚未推送）、`apksigner` 端到端（本机无 Android SDK）、真实发布路径、actionlint、任何密钥相关作业。按项目约定，18 项单测不等于发布或设备验收。
+- **边界**：本校验只证明「本分支期望身份 == 上次公开发布的身份」，不证明私钥仍可用，也不证明离线备份可用；三项证据互不替代。恢复演练已存在于 `signing-readiness.yml` 的 `recovery` 作业（AES-256-GCM 归档 + `RecoveryVerify.java` 挑战），本轮未改动，其「定期执行」缺口仍开放。
+- **下一步**：等本分支 CI 实际结果；合并后需在下次发版收尾时同步 `publishedTag`/`publishedApkSha256`，否则锚点会红（有意设计）。真机验收、DB v3→v4、`MainActivity` 拆分仍未开始。
+
+---
+
 # 当前接续记录（2026-10-24 · v0.70 已发布）
 
 - **用户目标/结果**：“还有改进的点没，改”已完成；[GitHub正式版0.70](https://github.com/h516df/walkpaint/releases/tag/v0.70) 非草稿、非预发行且为latest。用户明确偏好最终直接给GitHub Release页链接。
