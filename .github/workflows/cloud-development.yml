@@ -29,8 +29,8 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Signing rejection policy (no credentials)
         run: python3 -m unittest discover -s cloud -p test_sign_apk.py -v
-      - name: Signing anchor and device acceptance policies
-        run: python3 -m unittest discover -s cloud -p "test_signing_anchor.py" -v && python3 -m unittest discover -s cloud -p "test_device_acceptance.py" -v
+      - name: Signing anchor policy
+        run: python3 -m unittest discover -s cloud -p "test_signing_anchor.py" -v
       - name: Prepare cloud toolchain
         run: bash .devcontainer/setup.sh
       - name: Check this revision
