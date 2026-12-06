@@ -1,3 +1,16 @@
+# 当前接续记录（2026-12-06 · 数据迁移守卫、真机验收门禁、回放拆分）
+
+- **用户目标/结果**：用户要求把上一轮列出的三件欠账一次做完，并且「做法要符合主流」。本轮三件分别对应 issue #26、v0.69 起就无人读取的 `device_acceptance` 字段、以及 `MainActivity` 过大。**不发版、不合并旧 PR、不动密钥**。
+- **改动一（数据迁移守卫，#26）**：`FootprintDatabase` 的版本号收成 `SCHEMA_VERSION` 常量，`onUpgrade` 从「只认 1..2→3」改为「目标必须是当前版本 + 旧版本必须已知」；新增 `app/src/test/resources/schema/footprints-v3.sql` 作为**已评审的 schema 契约**（Room 导出 schema 的等价做法）；新增 `app/src/test/java/cn/walkpaint/DatabaseMigrationTest.kt` 10 项：全新安装 == 契约、v1→v3 == 契约、v2→v3 == 契约、v1 升级后 trips/points 逐列逐值不变、道路涂色区间不变、`recording_cursor` 只播种到最新真实点（排除 demo 行程与未来时间点）、更高版本库**响亮失败且不清空**、裸升版本失败、未知旧版本失败。历史 DDL 来自 `5bc78b7`(v1) / `1c46f5a`(v2) / `c3bac51`(v3)，已用 `git log -S` 核实 v1 就已有 `demo`/`segment` 两列。
+- **改动二（真机验收门禁）**：新增 `cloud/device_acceptance.py`（纯函数、稳定错误码）、`cloud/check_device_acceptance.py`（CLI，`--apk`/`--source-commit`/`--acknowledge-unverified-device`/`--template`/`--report`）、`cloud/test_device_acceptance.py`（30 项）；`publish-signed-release.yml` 新增 `acknowledge_unverified_device` 输入与发布前门禁步骤（绑定本次字节 + 本次提交 + 30 天新鲜度）；`docs/DEVICE_ACCEPTANCE.md` 写清七项清单与放行条件。`cloud-development.yml` 新增一步跑 anchor 与 device acceptance 单测（此前 anchor 的 18 项单测在 CI 里从未运行过）。
+- **改动三（回放拆分）**：回放的时钟与折线从 `MainActivity` 搬到 `Replay.kt` 的 `ReplayController`，用 6 个成员的 `Host` 端口表达它对界面的全部需求；`MainActivity` 只剩 `replay.stop()/active/playing/progress/paths` 五处接线。新增 `ReplayControllerTest.kt` 9 项（Robolectric + 主 Looper 推进时钟）：无线日不启动只提示、第一帧就有两个点、每帧推进、到头停下但不出当天、暂停真的停、到结尾再点从头播、停止清线并只请求一次重绘、空停止不重绘、停止后时钟不再推进。**这是这批代码第一次进入 JVM 测试**：此前 `MainActivity` 在 `app/src/test` 里 0 引用，任何改动只能靠编译和肉眼。
+- **验证 passed（本地）**：`python -m unittest discover -s cloud -p test_device_acceptance.py` 30 项；`test_signing_anchor.py` 18 项；全量 `:app:testDebugUnitTest` 571 项中 569 通过，2 项失败为 Windows 建符号链接缺特权（`PendingUpdateCacheTest` / `ReadyUpdateCacheTest`，`客户端没有所需的特权`），与本次改动无关，Linux CI 上通过；`/app:compileDebugKotlin` 通过。
+- **not run**：真机与户外验收（本轮没有可用实体手机，故 `v0.70` 记录保持 `not run`，门禁按设计会拦住发布）；`publish-signed-release.yml` 的新门禁步骤尚未在真实发布中跑过（它只能由手动 dispatch 触发）；`apksigner` 端到端仍未在本机跑（本机有 SDK 但本轮未用）。
+- **边界**：迁移守卫只覆盖**已有**的 v1→v3 链路；#107 的 v3→v4 尚未实现，但版本号一旦提升而没带迁移与契约文件，测试会红。真机门禁只保证「发布的包 == 被验收的包 == 被验收的提交」，不证明验收本身做得对。回放拆分是等价搬移，未改任何播放参数（40ms / 0.8%）。
+- **下一步**：`MainActivity` 真正的体积在 `setContent` 内联块（约 330 行）与揭雾管线（约 200 行，含跨线程交接），两者都需要**真机验证**才适合动，本轮有意未碰；`updateUi`（127 行）是下一个可拆的状态映射点。
+
+---
+
 # 当前接续记录（2026-12-06 · 签名指纹锚点）
 
 - **用户目标/结果**：用户说明本项目不上架应用市场、只自用并开源到 GitHub，要求先处理「签名不可恢复」这一层（上一轮建议的第 1、2 条）。本轮只增加只读校验与记录校正，**不发版、不合并、不读取或迁移密钥**，正式签名流程与恢复归档格式不变。

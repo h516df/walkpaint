@@ -10,6 +10,10 @@ on:
         description: Successful Original signing readiness run for that commit
         type: string
         required: true
+      acknowledge_unverified_device:
+        description: Publish even though docs/acceptance has no real-device pass for this version
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -90,6 +94,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 cloud/verify_signing_anchor.py --report "$RUNNER_TEMP/signing-anchor.json"
+      - name: Require the real-device acceptance record for this version
+        env:
+          ACKNOWLEDGE_UNVERIFIED_DEVICE: ${{ inputs.acknowledge_unverified_device }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$ACKNOWLEDGE_UNVERIFIED_DEVICE" == "true" ]]; then args+=(--acknowledge-unverified-device); fi
+          # Bound to these exact bytes and this exact commit: a pass recorded for a different
+          # build says nothing about the one being published.
+          python3 cloud/check_device_acceptance.py \
+            --apk "$RELEASE_INPUT"/*.apk \
+            --source-commit "$SOURCE_SHA" \
+            --report "$RUNNER_TEMP/device-acceptance.json" \
+            "${args[@]}"
       - name: Verify original signature and publish complete assets without replacement
         run: python3 scripts/publish_release.py --no-build --prepared-dir "$RELEASE_INPUT" --phone-only --no-legacy-alias --public-release --target "$SOURCE_SHA"
       - name: Preserve public publication receipt
@@ -97,6 +115,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: publication-${{ inputs.source_sha }}
-          path: dist/*/publication.json
+          path: |
+            dist/*/publication.json
+            ${{ runner.temp }}/device-acceptance.json
           if-no-files-found: error
           retention-days: 7
