@@ -17,7 +17,19 @@ import java.util.UUID
  * Future schema upgrades belong in onUpgrade; old v0.1 tracks.json is migrated once.
  */
 class FootprintDatabase(private val context: Context) :
-    SQLiteOpenHelper(context, "footprints.db", null, 3) {
+    SQLiteOpenHelper(context, DATABASE_NAME, null, SCHEMA_VERSION) {
+
+    companion object {
+        const val DATABASE_NAME = "footprints.db"
+        /**
+         * Bumping this requires three things in the same commit: an explicit migration in [onUpgrade],
+         * the new golden dump under `app/src/test/resources/schema/`, and upgrade coverage in
+         * `DatabaseMigrationTest`. The test suite fails otherwise, by design.
+         */
+        const val SCHEMA_VERSION = 3
+        /** Schema as written by a fresh install; the golden dump is the contract, not a byproduct. */
+        internal const val GOLDEN_SCHEMA = "schema/footprints-v$SCHEMA_VERSION.sql"
+    }
 
     /** Most recent user-visible data problem. Display only; the write gate is [fatalError]. */
     @Volatile var lastError: String? = null
@@ -70,7 +82,8 @@ class FootprintDatabase(private val context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Explicit migrations here; never drop user track tables.
-        check(oldVersion in 1..2 && newVersion==3) {"需要显式数据库迁移：$oldVersion → $newVersion"}
+        check(newVersion == SCHEMA_VERSION) {"需要显式数据库迁移：$oldVersion → $newVersion"}
+        require(oldVersion in 1 until SCHEMA_VERSION) {"不支持的数据库版本：$oldVersion → $newVersion"}
         if(oldVersion==1) createRoadTables(db)
         createRecordingCursor(db,true)
     }
