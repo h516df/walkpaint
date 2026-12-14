@@ -106,7 +106,7 @@ class ContinuityUiTest {
     @Test @Config(qualifiers="zh-rCN-w320dp-h640dp-xhdpi") fun retainedDownloadOffersExplicitResumeAndCancel() {
         RuntimeEnvironment.setFontScale(1.5f)
         val release=CurrentRelease("0.70",78,listOf("说明" to listOf("合成更新说明")))
-        val candidate=UpdateCandidate(CurrentRelease("0.71",79,emptyList()),UpdateAsset(1,4L*1024*1024,"a".repeat(64),"WalkPaint-v0.71-arm64.apk"))
+        val candidate=UpdateCandidate(CurrentRelease("0.72",80,emptyList()),UpdateAsset(1,4L*1024*1024,"a".repeat(64),"WalkPaint-v0.72-arm64.apk"))
         var resumes=0;var cancels=0
         var ui by mutableStateOf(PrivateUpdateState(message="网络暂时不可用",candidate=candidate,resumableBytes=3L*1024*1024))
         compose.setContent {WalkPaintTheme(1) {Surface {UpdatesPage(release,ui,{}, {},{resumes++;ui=ui.copy(busy=true,progress=75)}, {},
@@ -120,7 +120,7 @@ class ContinuityUiTest {
     }
     @Test fun coldUpdaterKeepsPartialWithoutNetworkAndExplicitCancelClearsIt() {
         val app=RuntimeEnvironment.getApplication() as WalkPaintApp
-        val candidate=UpdateCandidate(CurrentRelease("0.71",79,emptyList()),UpdateAsset(123,100,"a".repeat(64),"WalkPaint-v0.71-arm64.apk"))
+        val candidate=UpdateCandidate(CurrentRelease("0.72",80,emptyList()),UpdateAsset(123,100,"a".repeat(64),"WalkPaint-v0.72-arm64.apk"))
         val cache=PendingUpdateCache(File(app.cacheDir,"updates"),BuildConfig.VERSION_CODE)
         cache.prepare(candidate);cache.partial.writeBytes(ByteArray(75))
         val updater=PrivateUpdater(app)
