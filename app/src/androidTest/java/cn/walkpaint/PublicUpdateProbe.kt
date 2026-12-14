@@ -55,7 +55,7 @@ internal object PublicUpdateProbe {
                 val file=File(directory,"download.apk")
                 step("apk transfer")
                 UpdateFileDownload.fetch(file,candidate.asset,{http.checkCancelled()},{},
-                    {offset,read->step("transfer offset=$offset");http.download(candidate.asset,offset,read)})
+                    open={offset,read->step("transfer offset=$offset");http.download(candidate.asset,offset,read)})
                 PrivateUpdatePolicy.verifyHash(file,candidate.asset)
                 val pm=ctx.packageManager
                 val archive=pm.getPackageArchiveInfo(file.path,PackageManager.GET_SIGNING_CERTIFICATES)!!
