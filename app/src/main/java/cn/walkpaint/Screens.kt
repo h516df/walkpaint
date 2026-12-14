@@ -108,49 +108,6 @@ internal fun AppShell(
     }
 }
 
-@Composable
-private fun MapPage(notice: String?,day: String?,onShowAll: ()->Unit,onLocate: ()->Unit,
-    onSettings: ()->Unit,place:String,share:PlaceShare,showOsmCredit:Boolean,mapContent: @Composable ()->Unit) {
-    val uriHandler=LocalUriHandler.current
-    Box(Modifier.fillMaxSize()) {
-        mapContent()
-        Column(Modifier.align(Alignment.TopCenter).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            // One line only: a problem when there is one, otherwise the progress. Stacking both was
-            // half of what made the map look like a mess. An opaque pill, because a ten percent tint
-            // over a basemap full of labels is not a background at all.
-            if(notice!=null) Surface(onClick=onSettings,color=Canvas,shape=ChipShape,
-                border=BorderStroke(1.dp,Line),shadowElevation=1.dp) {
-                Text("$notice  ›",color=Ink,fontSize=CaptionSize,modifier=Modifier.padding(horizontal=12.dp,vertical=10.dp))
-            } else Surface(color=Canvas,shape=ChipShape,border=BorderStroke(1.dp,Line),shadowElevation=1.dp) {
-                Text("$place · 解锁 ${share.percent}%",color=Ink,fontSize=CaptionSize,
-                    fontWeight=FontWeight.Medium,modifier=Modifier.padding(horizontal=12.dp,vertical=10.dp))
-            }
-            if(day!=null) Surface(onClick=onShowAll,color=Canvas,shape=ChipShape,border=BorderStroke(1.dp,Line)) {
-                Text("$day · 返回全部探索  ›",color=Accent,fontSize=CaptionSize,
-                    modifier=Modifier.padding(horizontal=12.dp,vertical=10.dp))
-            }
-        }
-        Surface(onClick=onLocate,shape=CircleShape,color=PageBackground.copy(alpha=0.96f),
-            shadowElevation=1.dp,modifier=Modifier.align(Alignment.BottomEnd).padding(end=16.dp,bottom=36.dp).size(48.dp)) {
-            Box(contentAlignment=Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_location),"定位我",tint=Accent,modifier=Modifier.size(23.dp))
-            }
-        }
-        // Only when OSM tiles are actually on screen: crediting OSM over an AMap basemap is
-        // noise, and the licence only asks for the credit where its data is shown.
-        if(showOsmCredit) Text("© OpenStreetMap contributors · ODbL 1.0",color=Ink.copy(alpha=0.8f),fontSize=10.sp,
-            modifier=Modifier.align(Alignment.BottomStart).padding(start=8.dp,bottom=28.dp)
-                .background(PageBackground.copy(alpha=0.80f),RoundedCornerShape(3.dp))
-                .clickable { uriHandler.openUri("https://www.openstreetmap.org/copyright") }
-                .padding(horizontal=4.dp,vertical=2.dp))
-    }
-}
-
-@Composable
-private fun Heading(title:String,subtitle:String) {
-    TrailHeader(title,subtitle)
-}
-
 /**
  * A real card: white on the paper background, a hairline border and a soft edge. The previous
  * version tinted the panel three percent away from the page, which read as nothing at all.
@@ -179,62 +136,6 @@ private fun SettingRow(title:String,detail:String="",onClick:()->Unit) {
     }
 }
 
-@Composable
-private fun TripsPage(state:TrackState,onTrip:(Track)->Unit,place:String,share:PlaceShare,streak:Int) {
-    val days=remember(state) { DailyFootprints.days(state) }
-    val today=DailyFootprints.key(System.currentTimeMillis())
-    val todayDay=days.firstOrNull { it.key==today }
-    val byMonth=remember(days) { days.groupBy { it.key.take(7) } }
-   val exploration=remember(state) {
-        Explorer.of(state,java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault())
-            .toInstant().toEpochMilli())
-    }
-    LazyColumn(Modifier.fillMaxSize(),
-        contentPadding=PaddingValues(start=20.dp,end=20.dp,top=20.dp,bottom=32.dp),
-        verticalArrangement=Arrangement.spacedBy(16.dp)) {
-        item { Heading("足迹","走过哪里，就在地图上留下颜色。") }
-        item {
-            Column(Modifier.fillMaxWidth()) {
-                Text("累计记录里程",color=Muted,fontSize=CaptionSize)
-                Spacer(Modifier.height(10.dp))
-                Text(exploredDistance(state.totalMeters),color=Pigment,fontSize=DisplaySize,
-                    fontWeight=FontWeight.Bold,style=TabularFigures)
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    // Short labels: the three chips used to wrap onto a second line on a phone.
-                    StatChip("今天 ${exploredDistance(todayDay?.meters ?: 0.0)}")
-                   StatChip("${days.size} 天")
-                }
-            }
-        }
-        item { PlaceCard(place,share,streak) }
-        item { RecapCard(RecapMaker.of(days,today.take(7)),RecapMaker.of(days,today.take(4))) }
-        item { FootprintCalendar(days,today,onTrip=onTrip) }
-       if(days.isEmpty()) {
-            item { Text("开启自动记录后，走过的地方会在地图上留下颜色。",color=Muted,fontSize=BodySize) }
-        } else {
-            byMonth.forEach { (month,tracks) ->
-                item(key="m:$month") {
-                    Text(monthLabel(month),color=Ink,fontSize=SectionSize,fontWeight=FontWeight.SemiBold,
-                        modifier=Modifier.padding(top=6.dp))
-                }
-                items(tracks,key={it.key}) { day -> DayRow(day,today,onTrip) }
-            }
-        }
-    }
-}
-
-private fun monthLabel(month:String):String = "${month.take(4)} 年 ${month.substring(5).toInt()} 月"
-
-/**
- * The progress reading, anchored to a named place.
- *
- * "已点亮 78 块" told the person nothing, because 78 of what, and where. A place name and a share of
- * a stated radius says something: this is where you were, and this is how much of the two
- * kilometres around it you have covered. The denominator is printed underneath, because a
- * percentage without its denominator is not a fact, which is why the earlier attempt at a
- * percentage was dropped rather than shipped.
- */
 /**
  * The month and the year in the person's own terms, not a chart.
  *
@@ -271,65 +172,8 @@ private fun RecapRow(label:String,recap:Recap) {
     }
 }
 
-@Composable
-private fun PlaceCard(place:String,share:PlaceShare,streak:Int) {
-    Section("探索") {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
-                Text(place,color=Ink,fontSize=SectionSize,fontWeight=FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Text("附近 ${PlaceProgress.RADIUS_KM} 公里",color=Muted,fontSize=CaptionSize)
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment=Alignment.Bottom) {
-                    Text("解锁 ",color=Muted,fontSize=CaptionSize,modifier=Modifier.padding(bottom=6.dp))
-                    Text("${share.percent}",color=Pigment,fontSize=36.sp,
-                        fontWeight=FontWeight.Bold,style=TabularFigures)
-                    Text(" %",color=Pigment,fontSize=17.sp,fontWeight=FontWeight.Bold,
-                        modifier=Modifier.padding(bottom=4.dp))
-                }
-            }
-            Column(horizontalAlignment=Alignment.End) {
-                // A run of one is not a run; today's chip already covers that case.
-                if(streak>=2) {
-                    Spacer(Modifier.height(6.dp))
-                    Surface(color=CanvasSoft,shape=ChipShape) {
-                        Text("连续 $streak 天",color=Ink,fontSize=CaptionSize,fontWeight=FontWeight.Medium,
-                            modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp))
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(8.dp).background(Line,CircleShape)) {
-            if(share.percent>0) Box(Modifier.fillMaxWidth(share.percent/100f)
-                .height(8.dp).background(Pigment,CircleShape))
-        }
-        Spacer(Modifier.height(10.dp))
-        Text("以你所在位置为圆心 ${PlaceProgress.RADIUS_KM} 公里的范围里，你走过了 ${share.litCells} / ${share.totalCells} 块（一块约 550 米见方）。",
-            color=Muted,fontSize=MicroSize,lineHeight=17.sp)
-    }
-}
-
-@Composable
-private fun StatChip(text:String) {
-    Surface(color=CanvasSoft,shape=ChipShape) {
-        Text(text,color=Ink,fontSize=CaptionSize,modifier=Modifier.padding(horizontal=12.dp,vertical=7.dp))
-    }
-}
-
 /** One line per day. The bar that used to sit here compared every day with the single best day,
  * so most rows stayed near empty forever, and it repeated a number printed right beside it. */
-@Composable
-private fun DayRow(day:DailyFootprint,today:String,onTrip:(Track)->Unit) {
-    Row(Modifier.fillMaxWidth().clickable { onTrip(day.focusTrack()) }.padding(vertical=14.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Text(if(day.key==today) "今天" else day.key.replace('-','/'),color=Ink,
-            fontSize=BodySize,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-        Text(exploredDistance(day.meters),color=Ink,fontSize=BodySize,style=TabularFigures)
-        Text("›",color=Faint,fontSize=18.sp,modifier=Modifier.padding(start=8.dp))
-    }
-}
-
 /**
  * A rolling year of footprints. Months and years tile continuously, the newest week is scrolled
  * into view, and tapping a day opens it, so "where did I walk last spring" is one glance away
@@ -532,7 +376,6 @@ private fun hourRange(hours:List<Double>):String {
     return "${active.first()} 点到 ${active.last()+1} 点"
 }
 
-private val ExploredRoadColor=androidx.compose.ui.graphics.Color(ExploredRoadArgb)
 
 @Composable
 private fun ProfilePage(state:TrackState,appearanceMode:Int,onAppearanceMode:(Int)->Unit,onShowIntro:()->Unit,automatic:Boolean,notice:String?,onResolve:()->Unit,

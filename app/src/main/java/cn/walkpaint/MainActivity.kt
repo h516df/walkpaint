@@ -47,38 +47,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * How often the veil may be redrawn while the map is moving. The frame carries a margin, so the
- * fog still covers the screen between redraws; this only keeps a long drag from redrawing the
- * whole history on every frame.
- */
-private const val VEIL_REFRESH_MS = 120L
-/** Shortest gap between two redraws once the map has settled; a redraw that lands inside it is
- * coalesced into one shortly afterwards rather than dropped, so the last view is always drawn. */
-private const val VEIL_REFRESH_SETTLE_MS = 100L
-
-/**
- * A viewport wider than this is not a view of the map; it is the engine before it is ready. It was
- * five degrees, which also threw away a legitimately wide zoom-out; sixty still threw away a real
- * wide zoom-out as well, and rejecting a view the person is actually looking at is worse than
- * framing it: the veil then falls back to a person-centred frame that may not cover the screen, and
- * the basemap shows around its edge. So the limit is now only wide enough to catch the degenerate
- * whole-world region the engines report at launch, and the frame follows whatever real view it gets.
- * A frame too coarse to draw the corridor no longer widens it (see TrailPaint.corridorVisible), so a
- * wide view is safe to accept: it stays fully veiled and the walked route is drawn as a line.
- */
-private const val MAX_SANE_VIEW_DEGREES = 170.0
-
-/**
- * Shortest gap between two handovers of the veil image to the map.
- *
- * The handover has to rebuild the image the map reads, which costs a few tens of milliseconds on
- * the UI thread.
- * A walking fix arrives every couple of seconds, so coalescing means at most one rebuild per gap
- * while the picture on screen lags a walker by well under a metre.
- */
-private const val VEIL_HANDOVER_MS = 600L
-
 class MainActivity : ComponentActivity() {
     private val repository by lazy { (application as WalkPaintApp).repository }
     private var currentTab by mutableIntStateOf(0)
@@ -126,7 +94,6 @@ class MainActivity : ComponentActivity() {
     private var mapNotice by mutableStateOf<String?>(null)
     private var dailyRoads by mutableStateOf<Map<String,RoadState>>(emptyMap())
     private val dailyRoadCache=DailyRoadCache()
-    private var dailyRoadDate = ""
     private var trackingEnabled by mutableStateOf(false)
     private var trackingRunning by mutableStateOf(false)
     private var backgroundGranted by mutableStateOf(false)
@@ -164,7 +131,7 @@ class MainActivity : ComponentActivity() {
         { @Suppress("DEPRECATION") windowManager.defaultDisplay.rotation },
         { bearing -> mapHeading=headingContinuity.resolve(bearing);syncFollowCamera() }) }
     private val amapController:AmapMapController by lazy { AmapMapController(this,::pauseMapFollowing,
-        { mapViewReady=true;amapController.showLandmarks(landmarkPoints);refreshVeilForViewport(force=true);syncFollowCamera(force=true) }, ::onMapCameraMoved, ::onMapCameraSettled,
+        { mapViewReady=true;amapController.showLandmarks(landmarkPoints);veil.onViewportChanged(force=true);syncFollowCamera(force=true) }, ::onMapCameraMoved, ::onMapCameraSettled,
         {point -> selectedLandmark=landmarkPoints.firstOrNull {it.id==point.id} ?: point}) }
     private val amapSupported get() = AmapPlatform.supported(Build.SUPPORTED_ABIS.toList(), BuildConfig.ARM64_ONLY)
     private val amapActive get() = amapSupported && BuildConfig.AMAP_KEY.isNotBlank() && amapConsent
@@ -209,7 +176,6 @@ class MainActivity : ComponentActivity() {
     private var pendingBackgroundSettings = false
     private var recordingCode = "PAUSED"
     private val refreshExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
     private var roadState by mutableStateOf(RoadState())
     private var mapRoadState by mutableStateOf(RoadState())
     private var mapTrackState by mutableStateOf(TrackState())
@@ -218,7 +184,6 @@ class MainActivity : ComponentActivity() {
      * paints the ground, which is both the point of the app and the only way a long history cannot
      * pile up as a braid of overlapping passes.
      */
-    private var mapTrailPaths: List<List<TrackPoint>> = emptyList()
     /** 回放状态、时钟与折线由 [ReplayController] 自己持有，主界面只负责把它接到界面上。 */
     private val replay by lazy {
         ReplayController(object : ReplayController.Host {
@@ -236,9 +201,9 @@ class MainActivity : ComponentActivity() {
     private var boundaryRoads: List<RoadSegment>?=null
     private fun clearDaySelection(showExtent: Boolean = true) {
         replay.stop()
-        mapSceneGeneration++;pendingVeil=null;fogPaths=emptyList()
+        veil.resetPathsForScene()
         selectedDay=null;pendingTripFocus=null;follow.locate();lastCameraPoint=null
-        lastRevision=-1;updateUi()
+        updateUi()
         // "Back to all exploration" shows what has actually been explored. Following the person at
         // street zoom cannot do that once the history is bigger than a few streets: ground walked
         // days ago is kilometres away, and dragging there by hand at street zoom is not something a
@@ -272,27 +237,38 @@ class MainActivity : ComponentActivity() {
     private var downloadArea by mutableStateOf<NearbyRoads.Area?>(null)
     private var roadDownload: RoadDownload? = null
     /**
-     * The veil, one image shared by both renderers. Painting it is real work over the whole
-     * history, so it happens away from the UI thread and only reports a new [TrailPainter.revision]
-     * when the ground under the person actually changed.
+     * The veil image, its worker scheduling and map handover live in [VeilCoordinator]. The activity
+     * supplies the screen's current inputs and applies newly loaded data.
      */
-    private val fogPainter = TrailPainter()
-    private var fogBitmap: android.graphics.Bitmap? = null
-    private var fogFrame: PaintFrame? = null
-    private var fogRevision = -1
-    /** The whole-history geometry the veil is drawn from, reused when only the view moves. */
-    private var fogPaths: List<List<TrackPoint>> = emptyList()
-    private var mapSceneGeneration=0L
-    /** What the map is showing, so the veil follows it instead of following the person. */
-    private var currentViewport: ViewBounds? = null
-    private var lastVeilRefresh = 0L
-    private var veilRefreshPending = false
-    private var lastVeilHandover = 0L
-    private var veilHandoverPending = false
-    private var pendingVeil: Triple<android.graphics.Bitmap?, PaintFrame?, Int>? = null
+    private val veil by lazy {
+        VeilCoordinator(
+            painter = TrailPainter(),
+            worker = refreshExecutor,
+            handler = mainHandler,
+            host = object : VeilCoordinator.Host {
+                override val active get() = activityResumed && currentTab == 0
+                override val selectedDay get() = this@MainActivity.selectedDay
+                override fun viewport(): ViewBounds? = if (amapActive) amapController.viewport() else null
+                override fun roadColour(): Int = roadColor
+                override fun veilColour(): Int = FogAppearance.color(visualSkin, isNightAppearance())
+                override fun anchor(): TrackPoint? =
+                    MapHistory.anchor(mapTrackState, this@MainActivity.selectedDay) ?: fixAnchor()
+                override fun fixAnchor(): TrackPoint? = userFix?.let {
+                    TrackPoint(it.latitude, it.longitude, it.time, it.accuracy)
+                }
+                override fun routeFor(paths: List<List<TrackPoint>>, frame: PaintFrame?) =
+                    TrailShape.network(paths, frame)
+                override fun onSceneDataNeeded() = updateUi()
+                override fun onVeilChanged() = updateMapLayers()
+                override fun recordPanPaint(nanos: Long) { if (BuildConfig.DEBUG) PerfTrace.pan(nanos) }
+                override fun recordDataPaint(loadNanos: Long, paintNanos: Long, rebuilt: Boolean) {
+                    if (BuildConfig.DEBUG) PerfTrace.update(loadNanos, paintNanos, rebuilt)
+                }
+            },
+        )
+    }
     private var pendingEnable by mutableStateOf(false)
     private var pendingCenter by mutableStateOf(false)
-    private var lastRevision = -1L
 
     private var firstMapCenter = true
     // A tap on a historical trip must survive the tab switch / asynchronous style load.
@@ -466,7 +442,7 @@ class MainActivity : ComponentActivity() {
                     onTab = {
                         currentTab=it;landmarkArrival.reset();syncHeadingLifecycle()
                         // Refresh the themed veil even if returning to a resting camera.
-                        if(it==0) refreshVeilForViewport(force=true)
+                        if(it==0) veil.onViewportChanged(force=true)
                     },
                     state = snapshot,
                     fix = userFix?.takeIf {follow.accepts(fixQuality(it))},
@@ -510,11 +486,10 @@ class MainActivity : ComponentActivity() {
                     onTrip = { trip ->
                         if(replay.active) replay.stop()
                         follow.history();syncHeadingLifecycle()
-                        mapSceneGeneration++;pendingVeil=null;fogPaths=emptyList()
+                        veil.resetPathsForScene()
                         selectedDay=DailyFootprints.key(trip.started)
                         mapTrackState=DailyFootprints.select(snapshot,selectedDay)
                         updateLocationLayer()
-                        lastRevision=-1
                         val p = trip.points.lastOrNull()
                         if (p != null) {
                             val zoom = when {
@@ -815,92 +790,49 @@ class MainActivity : ComponentActivity() {
         trackingStatus = diagnosis + "\n" + gpsLabel + " · 已存 " +
             snapshot.realPointCount + " 点 · 上次实际入库 " + savedLabel
         roadAreaHint = ""
-        // Keep the veil's idea of "what the map shows" current, whatever moved it.
-        currentViewport = mapViewport()
-        if ((lastRevision != repository.revision || dailyRoadDate != DailyFootprints.key(System.currentTimeMillis())) && refreshing.compareAndSet(false, true)) {
-            val day=selectedDay
-            val generation=mapSceneGeneration
-            // Read on the UI thread: the worker must not race a fix arriving while it paints.
-            val fogColour = roadColor
-            val themedFogColor=FogAppearance.color(visualSkin,isNightAppearance())
-            val fogAnchor = userFix?.let { TrackPoint(it.latitude, it.longitude, it.time, it.accuracy) }
-            val fogViewport = currentViewport
-            refreshExecutor.execute {
-                try {
-                    val updateStart = System.nanoTime()
-                    val revision = repository.revision
-                    val next = repository.snapshot()
-                    // Compute expensive history/geometry work away from the UI thread.
-                    next.totalMeters
-                    DailyFootprints.days(next).forEach { it.points; it.meters; it.segments; it.focusTrack() }
-                    val road = repository.roadSnapshot()
-                    val today = DailyFootprints.key(System.currentTimeMillis())
-                    val daily = emptyMap<String,RoadState>()
-                    val displayedRoad = RoadState()
-                    val displayedTrack = DailyFootprints.select(next,day)
-                    // Day review has its own ground, not later exploration or today's GPS dot.
-                    val veilPaths = RecordedTrail.exploredPaths(displayedTrack.realTracks)
-                    val veilStart = System.nanoTime()
-                    // The painter reuses its two buffers. A deferred handover and the SDK's GL
-                    // thread can still be reading either one after the next paint starts.
-                    val fogImage = fogPainter.update(veilPaths, fogColour, MapHistory.anchor(displayedTrack,day) ?: fogAnchor, fogViewport,themedFogColor)
-                        ?.copy(android.graphics.Bitmap.Config.ARGB_8888,false)
-                    val veilNanos = System.nanoTime() - veilStart
-                    if (BuildConfig.DEBUG) {
-                        PerfTrace.update(veilStart - updateStart, veilNanos, fogPainter.lastUpdateRebuilt)
-                    }
-                    val fogBounds = fogPainter.frame()
-                    val fogStamp = fogPainter.revision
-                    // The line the map draws itself exists for the views the veil cannot cover: the
-                    // veil's image is capped at a few hundred pixels, so once the corridor falls
-                    // under a couple of them it stops being a corridor at all, and the record of
-                    // where the person has been would vanish on exactly the screen where it matters
-                    // most. Above that the cleared ground is plainly visible, so sending a line too
-                    // would only cost the UI thread a GeoJSON rebuild per update while walking.
-                    // The predicate is TrailPaint's, not a copy of it: the veil leaves the corridor
-                    // out exactly when this line is drawn, and the two must not be able to disagree.
-                    val veilShowsCorridor = fogBounds?.let { TrailPaint.corridorVisible(it) } == true
-                    val trailPaths = veilPaths
-                    val trail = when {
-                        // A chosen day is always drawn: that is the route the person asked to see.
-                        day != null -> TrailShape.network(trailPaths, fogBounds)
-                        veilShowsCorridor -> emptyList()
-                        else -> TrailShape.network(trailPaths, fogBounds)
-                    }
-                    runOnUiThread {
-                        try {
-                            if(selectedDay!=day || generation!=mapSceneGeneration) return@runOnUiThread
-                            fogPaths=veilPaths
-                            val uiStart = System.nanoTime()
-                            snapshot = next; lastRevision = revision
-                            dailyRoads=daily; dailyRoadDate=today
-                            mapTrackState=displayedTrack; mapRoadState=displayedRoad
-                            mapTrailPaths = trail
-                            roadState = road
-                            val assignNanos = System.nanoTime() - uiStart
-                            handOverVeil(fogImage, fogBounds, fogStamp)
-                            updateLocationLayer()
-                            if (BuildConfig.DEBUG) {
-                                android.util.Log.d("WalkPaintPerf", String.format(java.util.Locale.ROOT,
-                                    "UI parts assign_ms=%.1f handover_ms=%.1f total_ms=%.1f",
-                                    assignNanos / 1e6,
-                                    (System.nanoTime() - uiStart - assignNanos) / 1e6,
-                                    (System.nanoTime() - uiStart) / 1e6))
-                            }
-                            if (BuildConfig.DEBUG) PerfTrace.ui(System.nanoTime() - uiStart)
-                        } finally {
-                            // Released after the handover, so the painter never draws into the bitmap
-                            // while the map is uploading it.
-                            refreshing.set(false)
-                            if(generation!=mapSceneGeneration) mainHandler.post {updateUi()}
-                        }
-                    }
-                } catch (error: Throwable) {
-                    refreshing.set(false)
-                    throw error
+        // The coordinator captures the viewport, loads the snapshot on its worker and paints.
+        veil.updateIfNeeded(
+            dataRevision = repository.revision,
+            todayKey = DailyFootprints.key(System.currentTimeMillis()),
+            load = { day, fixAnchor ->
+                val revision = repository.revision
+                val next = repository.snapshot()
+                // Compute expensive history/geometry work away from the UI thread.
+                next.totalMeters
+                DailyFootprints.days(next).forEach { it.points; it.meters; it.segments; it.focusTrack() }
+                val road = repository.roadSnapshot()
+                val today = DailyFootprints.key(System.currentTimeMillis())
+                val displayedTrack = DailyFootprints.select(next, day)
+                // Day review has its own ground, not later exploration or today's GPS dot.
+                val veilPaths = RecordedTrail.exploredPaths(displayedTrack.realTracks)
+                VeilData(
+                    revision = revision,
+                    snapshot = next,
+                    roads = road,
+                    todayKey = today,
+                    mapTrack = displayedTrack,
+                    paths = veilPaths,
+                    anchor = MapHistory.anchor(displayedTrack, day) ?: fixAnchor,
+                )
+            },
+            apply = { data, fogChanged ->
+                val uiStart = System.nanoTime()
+                snapshot = data.snapshot
+                dailyRoads = emptyMap()
+                mapTrackState = data.mapTrack
+                mapRoadState = RoadState()
+                roadState = data.roads
+                if (fogChanged) updateMapLayers()
+                updateLocationLayer()
+                if (BuildConfig.DEBUG) {
+                    val total = System.nanoTime() - uiStart
+                    android.util.Log.d("WalkPaintPerf", String.format(java.util.Locale.ROOT,
+                        "UI parts total_ms=%.1f", total / 1e6))
+                    PerfTrace.ui(total)
                 }
-            }
-        }
+            },
+        )
+
         updateLocationLayer()
     }
 
@@ -1295,14 +1227,15 @@ class MainActivity : ComponentActivity() {
         }.getOrDefault(false)
         val engine = if (amapActive) "高德联网地图" else "高德地图 · 待启用"
         val camera = cameraSummary()
-        val viewport = currentViewport
-        val frame = fogFrame
-        val bitmap = fogBitmap
+        val viewport = veil.viewport
+        val frame = veil.frame
+        val bitmap = veil.bitmap
+        val fogRevision = veil.revision
         // The engine is asked what it is showing here, on the UI thread: both map SDKs have to be
         // touched from it, and a report that described a different engine than the one on screen
         // would be worse than no report at all.
         val engineDetail = engineChoice() + "\n" + mapEngineDetail()
-        val lineByMap = mapTrailPaths.isNotEmpty()
+        val lineByMap = veil.trailPaths.isNotEmpty()
         refreshExecutor.execute {
             val text = runCatching {
                 val state = repository.snapshot()
@@ -1429,24 +1362,11 @@ class MainActivity : ComponentActivity() {
         if (amapActive) amapController.focus(lat, lon, zoom)
     }
 
-    /** What the map is showing right now, in WGS84. Null until the engine reports a real view. */
-    private fun mapViewport(): ViewBounds? {
-        val view: ViewBounds? = if (amapActive) amapController.viewport() else null
-        // Before the engine has a real projection it reports a whole-world region (170° across was
-        // measured at launch). A frame built from that is a globe-sized image, so it is treated as
-        // "no view yet": the veil then falls back to a wide frame around the person, which still
-        // covers the screen. Both engines are checked the same way, because on the phone the same
-        // launch state is what produced a veil that only appeared after the person zoomed in.
-        if (view == null) return null
-        if (view.latSpan > MAX_SANE_VIEW_DEGREES || view.lonSpan > MAX_SANE_VIEW_DEGREES) return null
-        return view
-    }
-
-    private fun onMapCameraMoved() { refreshVeilForViewport(force = false) }
+    private fun onMapCameraMoved() { veil.onViewportChanged(force = false) }
 
     private fun onMapCameraSettled() {
         cameraTrace("settled")
-        refreshVeilForViewport(force = true)
+        veil.onViewportChanged(force = true)
     }
 
     /**
@@ -1459,162 +1379,14 @@ class MainActivity : ComponentActivity() {
         if (!BuildConfig.DEBUG) return
         val amapCamera = if (amapActive) amapController.cameraSource() else null
         val fix = userFix
-        val view = currentViewport
+        val view = veil.viewport
+        val frame = veil.frame
         android.util.Log.d("WalkPaintCam", "$stage lat=${amapCamera?.first} lon=${amapCamera?.second} " +
             "zoom=${amapCamera?.third} day=${selectedDay ?: "cumulative"} " +
             "fixLat=${fix?.latitude} fixLon=${fix?.longitude} " +
             "viewLat=${view?.latSpan} viewLon=${view?.lonSpan} " +
-            "frameLat=${fogFrame?.latMin}..${fogFrame?.latMax} " +
-            "frameLon=${fogFrame?.lonMin}..${fogFrame?.lonMax}")
-    }
-
-    /**
-     * Debug-only trace of the whole handover chain: the viewport, the frame the veil was drawn
-     * into, the bitmap that came out of it (with a few sampled pixels as a content fingerprint) and
-     * the style it is handed to. Written so one run says which stage is wrong instead of guessing.
-     */
-    private fun fogTrace(stage: String) {
-        if (!BuildConfig.DEBUG) return
-        val frame = fogFrame
-        val bitmap = fogBitmap
-        val view = currentViewport
-        val fingerprint = bitmap?.let { image ->
-            listOf(0.5f to 0.5f, 0.2f to 0.5f, 0.8f to 0.5f, 0.5f to 0.2f, 0.5f to 0.8f).joinToString(",") { (fx, fy) ->
-                Integer.toHexString(image.getPixel(
-                    (image.width * fx).toInt().coerceIn(0, image.width - 1),
-                    (image.height * fy).toInt().coerceIn(0, image.height - 1)))
-            }
-        } ?: "none"
-        android.util.Log.d("WalkPaintFog", "$stage rev=$fogRevision " +
-            "viewLat=${view?.latSpan} viewLon=${view?.lonSpan} " +
-            "framePx=${frame?.widthPx}x${frame?.heightPx} " +
-            "frameLat=${frame?.latMin}..${frame?.latMax} frameLon=${frame?.lonMin}..${frame?.lonMax} " +
-            "bmpPx=${bitmap?.width}x${bitmap?.height} fp=$fingerprint")
-        runCatching {
-            bitmap?.let { image ->
-                java.io.File(cacheDir, "fog-$stage.png").outputStream().use { out ->
-                    image.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, out)
-                }
-            }
-        }
-    }
-
-    /**
-     * Redraws the veil for the view the map has moved to.
-     *
-     * The veil follows the map, so panning to ground walked days ago still finds it painted and the
-     * ground in between stays behind fog. A redraw is only started when the view has moved far
-     * enough to matter, and it runs on the same worker as the state updates so the two never
-     * overlap; the finished image is handed over on the UI thread only if it really changed.
-     */
-    /**
-     * Hands the veil image to the map, at most once every [VEIL_HANDOVER_MS].
-     *
-     * Must be called on the UI thread. A handover that lands inside the gap is remembered and
-     * performed shortly afterwards, so the last change is always shown rather than dropped.
-     */
-    private fun handOverVeil(image: android.graphics.Bitmap?, frame: PaintFrame?, revision: Int) {
-        val now = android.os.SystemClock.uptimeMillis()
-        val elapsed = now - lastVeilHandover
-        // AMap's immutable Android display list has no asynchronous texture/bounds handover.
-        // Keeping the old SDK texture-upload throttle here delayed already completed fog by 600ms.
-        val handoverGap=if(amapActive) 0L else VEIL_HANDOVER_MS
-        if (elapsed < handoverGap) {
-            pendingVeil = Triple(image, frame, revision)
-            if (!veilHandoverPending) {
-                veilHandoverPending = true
-                mainHandler.postDelayed({
-                    veilHandoverPending = false
-                    val pending = pendingVeil
-                    pendingVeil = null
-                    if (pending != null) handOverVeil(pending.first, pending.second, pending.third)
-                }, handoverGap - elapsed)
-            }
-            return
-        }
-        lastVeilHandover = now
-        if (revision != fogRevision) {
-            fogBitmap = image; fogFrame = frame; fogRevision = revision
-            updateMapLayers()
-        }
-    }
-
-    private fun refreshVeilForViewport(force: Boolean) {
-        if (!activityResumed || currentTab != 0) return
-        val now = android.os.SystemClock.uptimeMillis()
-        val elapsed = now - lastVeilRefresh
-        if (!force && elapsed < VEIL_REFRESH_MS) return
-        if (force && elapsed < VEIL_REFRESH_SETTLE_MS) {
-            // A map that keeps firing "settled" must not redraw on every event; the redraw it is
-            // owed is coalesced into one, and it is always done, so the last view is drawn too.
-            if (!veilRefreshPending) {
-                veilRefreshPending = true
-                mainHandler.postDelayed({
-                    veilRefreshPending = false
-                    refreshVeilForViewport(force = true)
-                }, VEIL_REFRESH_SETTLE_MS - elapsed)
-            }
-            return
-        }
-        lastVeilRefresh = now
-        currentViewport = mapViewport()
-        val paths = fogPaths
-        if (paths.isEmpty()) {
-            // The veil is built from the stored tracks, and the first camera callback can arrive
-            // before any state update has run. Without this the first "settled" event drew nothing
-            // and the map stayed unveiled until something else happened to refresh the state.
-            lastRevision = -1L
-            updateUi()
-            return
-        }
-        if (!refreshing.compareAndSet(false, true)) {
-            // A state update is already running. Retry rather than drop: a camera that settles into
-            // a new viewport exactly then would otherwise leave the veil drawn for the old view,
-            // which shows as fog missing from the new one.
-            mainHandler.postDelayed({ refreshVeilForViewport(force = true) }, 250)
-            return
-        }
-        val viewport = currentViewport
-        val colour = roadColor
-        val veilColor=FogAppearance.color(visualSkin,isNightAppearance())
-        val handOver = true
-        val day = selectedDay
-        val generation=mapSceneGeneration
-        val anchor = MapHistory.anchor(mapTrackState,day) ?: userFix?.let { TrackPoint(it.latitude, it.longitude, it.time, it.accuracy) }
-        val previousFogRevision=fogRevision
-        refreshExecutor.execute {
-            try {
-                val start = System.nanoTime()
-                val paintedImage = fogPainter.update(paths, colour, anchor, viewport,veilColor)
-                val nanos = System.nanoTime() - start
-                if (BuildConfig.DEBUG) PerfTrace.pan(nanos)
-                val frame = fogPainter.frame()
-                val revision = fogPainter.revision
-                if(revision==previousFogRevision) { runOnUiThread {refreshing.set(false)};return@execute }
-                val image=paintedImage?.copy(android.graphics.Bitmap.Config.ARGB_8888,false)
-                val linePaths = paths
-                val route = if (day == null && frame?.let { TrailPaint.corridorVisible(it) } == true)
-                    emptyList() else TrailShape.network(linePaths, frame)
-                runOnUiThread {
-                    try {
-                        // The cheap coverage mask remains in place until this actual ground
-                        // frame is handed over, including during an active pinch.
-                        if (handOver && day == selectedDay && generation==mapSceneGeneration) {
-                            mapTrailPaths = route
-                            handOverVeil(image, frame, revision)
-                        }
-                    } finally {
-                        // Released here, not before the handover: the painter must not be drawing
-                        // into the same bitmap while the map is reading it.
-                        refreshing.set(false)
-                        if(generation!=mapSceneGeneration) mainHandler.post {updateUi()}
-                    }
-                }
-            } catch (error: Throwable) {
-                refreshing.set(false)
-                throw error
-            }
-        }
+            "frameLat=${frame?.latMin}..${frame?.latMax} " +
+            "frameLon=${frame?.lonMin}..${frame?.lonMax}")
     }
 
     private fun chooseRoadColor(color:Int) {
@@ -1623,15 +1395,13 @@ class MainActivity : ComponentActivity() {
         amapController.setExploredColor(color)
         // The veil carries the pigment as well, so it has to be repainted in the new colour. Same
         // single-threaded worker as the refresh, so the two can never overlap.
-        refreshExecutor.execute { fogPainter.clear() }
+        veil.clearPainter()
         // Nothing else changed, so the refresh would not run; ask for it explicitly.
         refreshAppearance()
     }
 
     private fun refreshAppearance() {
-        mapSceneGeneration++
-        pendingVeil=null
-        lastRevision=-1
+        veil.invalidateScene()
         updateMapLayers()
         updateUi()
     }
@@ -1644,7 +1414,7 @@ class MainActivity : ComponentActivity() {
         // 回放时画“长到一半”的那条线；停回放后自动回到当天完整足迹。
         amapController.setNightAppearance(isNightAppearance())
         amapController.setFogColor(FogAppearance.color(visualSkin,isNightAppearance()))
-        amapController.render(mapTrackState,mapRoadState,if(replay.active) replay.paths else mapTrailPaths,fogBitmap,fogFrame,fogRevision)
+        amapController.render(mapTrackState,mapRoadState,if(replay.active) replay.paths else veil.trailPaths,veil.bitmap,veil.frame,veil.revision)
     }
 
     private fun mapLocation():Location? = MapHistory.anchor(mapTrackState,selectedDay)?.let { p ->
@@ -1746,7 +1516,7 @@ class MainActivity : ComponentActivity() {
         updateUi()
         // Same reason as the tab switch: coming back to a resting camera would otherwise leave an
         // unveiled map on screen, and an unveiled map is indistinguishable from explored ground.
-        refreshVeilForViewport(force = true)
+        veil.onViewportChanged(force = true)
         beginVisibleLocation()
         if (AmbientTracking.enabled(this) && AmbientTracking.hasFineLocation(this) && !AmbientTracking.running) {
             AmbientTracking.start(this)

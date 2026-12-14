@@ -11,7 +11,7 @@ internal object RecordedTrail {
     const val MAX_SPEED_MPS=40.0
     /** Above this a fix counts as fast travel and must be corroborated, not taken on trust. */
     const val FAST_TRAVEL_MPS=8.0
-    /** A fix is an observation, not proof of a travelled corridor. Shared by both renderers. */
+    /** A fix is an observation, not proof of a travelled corridor. */
     fun visible(path: List<TrackPoint>): Boolean = path.size >= 2 &&
         path.zipWithNext().sumOf { (a,b) -> Geo.meters(a,b) } >= 3.0
     fun visiblePaths(tracks: List<Track>): List<List<TrackPoint>> = paths(tracks).filter(::visible)
@@ -37,8 +37,8 @@ internal object RecordedTrail {
             }
             if(path.isNotEmpty()) add(path.toList())
         }
-    // Drift is drawn away here, once, so both renderers get the same clean line. Stored points
-    // are untouched: this is only what the map is handed.
+    // Drift is drawn away here, once, so the veil and the map line use the same clean geometry.
+    // Stored points are untouched: this is only what the map is handed.
     }.map { TrailShape.simplify(it) }
 }
 

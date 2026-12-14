@@ -179,9 +179,9 @@ internal object TrailPaint {
  * Work is proportional to what was just walked, not to what is stored: a fix every two seconds
  * strokes the one segment it added, and a street walked a second time strokes the ground it is
  * standing on, which already looks like that. The image only reports a new [revision] when the
- * veil really changed, so neither renderer re-uploads four megabytes of texture for nothing.
+ * veil really changed, so the map does not re-upload four megabytes of texture for nothing.
  */
-internal class TrailPainter {
+internal class TrailPainter : VeilImagePainter {
     private var frame: PaintFrame? = null
     private var bitmap: Bitmap? = null
     /** The buffer being drawn into next, so the map can keep reading the one it was handed. */
@@ -211,11 +211,11 @@ internal class TrailPainter {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
     }
     /** Bumped only when the veil really changes, so the map is not handed a new image for nothing. */
-    var revision = 0
+    override var revision = 0
         private set
 
     /** True when the last update had to repaint the whole frame instead of just the new tail. */
-    var lastUpdateRebuilt = false
+    override var lastUpdateRebuilt = false
         private set
 
     /**
@@ -230,10 +230,10 @@ internal class TrailPainter {
 
     fun image(): Bitmap? = bitmap
 
-    fun frame(): PaintFrame? = frame
+    override fun frame(): PaintFrame? = frame
 
-    fun update(paths: List<List<TrackPoint>>, color: Int, anchor: TrackPoint? = null,
-               viewport: ViewBounds? = null, fogColor:Int=TrailPaint.FOG_COLOR): Bitmap? {
+    override fun update(paths: List<List<TrackPoint>>, color: Int, anchor: TrackPoint?,
+               viewport: ViewBounds?, fogColor:Int): Bitmap? {
         val styleChanged=veilColor!=fogColor
         veilColor=fogColor;fog.color=fogColor
         val walked = paths.any { it.isNotEmpty() }
@@ -297,7 +297,7 @@ internal class TrailPainter {
     }
 
     /** Wipes the veil back to unexplored, for when the colour or the data changes. */
-    fun clear() {
+    override fun clear() {
         frame = null
         bitmap = null
         scratch = null
