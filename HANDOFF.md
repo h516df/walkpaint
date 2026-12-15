@@ -1,11 +1,22 @@
-# 当前接续记录（2026-12-15 · 雾层刷新协调器重构）
+# 当前接续记录（2026-12-15 · v0.71 已发布）
+
+- **用户目标/结果**：把雾层刷新协调器重构分支合并进 main，并发布新版方便手机直接下载。已完成：PR #137 将重构分支合入 main，合并提交与标签 `v0.71` 均为 `853313395cfc286938e8215a981639ea0a18063e`；GitHub 正式版 [v0.71](https://github.com/h516df/walkpaint/releases/tag/v0.71) 已发布（非草稿、非预发行），ARM64 APK 为 `WalkPaint-v0.71-arm64.apk`。
+- **发行产物**：APK 54,700,435 字节，SHA256 `31a9e0b1f7282e0df4071a9b3acedbf5463a2c115c9333d2bc171f4c67116db4`；Release 同时有 `WalkPaint-v0.71-release-notes.json` 和 `WalkPaint-v0.71-SHA256.txt`。[release/signing-identity.json](release/signing-identity.json) 的 `publishedTag`/`publishedApkSha256` 已同步为 v0.71 与上述摘要。
+- **改动范围**：仅内部重构与验证准备，不改数据库/schema3、GPS、揭雾算法、签名凭据或正式包身份。详见下方 2026-12-15 雾层刷新协调器重构原始记录。
+- **验证 / 发行 passed**：合并提交 `8533133` 上 GitHub Actions 的 Cloud development、Delivery tool checks、Secret checks、Original signing readiness 与 Publish verified signed release 均成功；Release API 核对 v0.71 为非草稿、非预发行，三个附件大小与摘要可读。本地提交前已有 `VeilCoordinatorTest`、`TrailPaintTest`、`ReplayControllerTest` 33 项通过，完整 JVM 582 项中本地 Windows 无符号链接特权的 2 项失败与既有环境限制一致。
+- **not run / 边界**：未在实体手机上进行覆盖安装、真实高德联网、户外定位或锁屏验收。用户仍应覆盖安装，不要卸载或清库。
+- **下一步**：手机可直接从 [v0.71 发布页](https://github.com/h516df/walkpaint/releases/tag/v0.71) 下载覆盖安装。后续继续按实际体验反馈处理，先核对最新 main、Release 与开放 PR。
+
+---
+
+# 历史记录（2026-12-15 · 雾层刷新协调器重构）
 
 - **用户目标/结果**：用户要求先看现有代码有什么值得重构，随后确认实施：不加新功能，先清旧界面和单引擎残留，再拆 `MainActivity` 的雾层刷新。本轮只做重构和验证，**不发版、不动数据库/schema3/GPS/揭雾算法/签名/凭据**。
 - **基线 / 分支**：`66d54b7e2df40f5936d343b7750700b885d87a36` / `refactor/veil-coordinator-20261215`，独立工作树 `D:\Projects\足迹涂色`；旧 `D:\Projects\WalkPaint` 的本地 `main` 未动。
 - **改动**：新增 [VeilCoordinator.kt](app/src/main/java/cn/walkpaint/VeilCoordinator.kt)，把雾图位图/帧/修订号、单线程 worker 上的是否忙碌保护、视口 120ms 节流与 settle 100ms 合并、忙碌 250ms 重试、过期场景/日期结果丢弃、缓冲复制和地图交接集中到一个类；`updateUi` 的取库路径与相机移动路径都走同一个 `paint → UI 提交 → 交接` 管线，`MainActivity` 只提供当前界面输入、加载数据和提交状态。`TrailPainter` 实现 `VeilImagePainter` 以支持注入，绘制算法、50 米开雾、5 米柔边、颜色与缓冲保护不变。顺带删除 `MainActivity` 中唯非高德引擎才用到的 600ms 交接节流、恒真 `handOver` 分支、未使用的 `fogTrace` 及重复雾层字段。[Screens.kt](app/src/main/java/cn/walkpaint/Screens.kt) 删除全仓无引用的旧 `MapPage`、`TripsPage` 及专属旧卡片/日历入口组件（保留新足迹页仍用到的 `RecapCard`、`FootprintCalendar`、`ProfilePage`）。`RecordedTrail.kt`、`TrailPaint.kt` 里过时的“双渲染器”注释一并改正。另修了 `PublicUpdateProbe.kt` 的既有编译错误：`UpdateFileDownload.fetch` 调用缺少 `open=` 命名参数（未改测试逻辑或产品代码）。
 - **验证 passed（本地 `W:` 虚拟盘，ASCII 路径，避免 AGP 拒绝中文路径；未改构建配置）**：新增 [VeilCoordinatorTest.kt](app/src/test/java/cn/walkpaint/VeilCoordinatorTest.kt) 11 项，针对相机节流、settle 合并后必刷新、忙碌重试、过期场景/日期结果丢弃、空路径请求取库、同一修订只提交一次、修订未变不报雾变、旧结果不提交等；`VeilCoordinatorTest` 11 + `TrailPaintTest` 13 + `ReplayControllerTest` 9 = 33 项全过。完整 `:app:testDebugUnitTest` 582 项中 580 passed、2 failed（`PendingUpdateCacheTest.cancellationCleanupAndSymlinkNeverTouchUnrelatedFiles`、`ReadyUpdateCacheTest.cacheRejectsApkSymlinkInsteadOfFollowingIt`，Windows 当前账户无创建符号链接特权；与仓库既有 Windows 记录一致，不能据此说 Linux CI 通过）。`:app:assembleDebug`、修复后 `:app:compileDebugAndroidTestKotlin`、`:app:lintDebug`（0 errors，既有 warnings 保留）、`git diff --check`、Python `tests` 18 项和 `scripts` 23 项全部通过。
 - **not run / 边界**：没有运行仪器测试（androidTest 只编译）、没有在实体手机/模拟器上验证高德渲染、户外定位、后台或锁屏；本轮不发布新版本，不运行签名/发布流程。本地中文目录直接跑单测会遇到 Gradle 测试 worker 的 `ClassNotFoundException`，所以验证统一用 `subst W:` 映射后的 ASCII 路径；该虚拟盘是本机验证环境，不是交付物。
-- **下一步**：本分支推送后，由维护者按仓库流程审查/合并；合并后以最终提交重跑。下一批安全候选是 `MainActivity.onCreate` 中约 300 行的 `setContent` 内联界面（建议按屏幕拆 Compose 文件并逐步加 Robolectric 行为测试），以及 `FootprintDatabase` 的备份写出与自动备份边界；`RecordingService` 暂不建议仅因行数而拆。
+- **下一步**：本分支已由 PR #137 合并并发布 v0.71；后续维护保留上述历史边界。下一批安全候选是 `MainActivity.onCreate` 中约 300 行的 `setContent` 内联界面（建议按屏幕拆 Compose 文件并逐步加 Robolectric 行为测试），以及 `FootprintDatabase` 的备份写出与自动备份边界；`RecordingService` 暂不建议仅因行数而拆。
 
 ---
 
